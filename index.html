@@ -1,0 +1,692 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no" />
+<title>صائد الناموس — جرافيك عالي</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{
+    margin:0;width:100%;height:100%;overflow:hidden;
+    background:#070b14;
+    font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;
+    color:#fff;user-select:none;-webkit-user-select:none;
+    touch-action:none;cursor:none;
+  }
+  canvas{display:block;width:100%;height:100%;}
+  #hud{
+    position:fixed;top:12px;left:12px;right:12px;
+    display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;
+    z-index:20;pointer-events:none;
+  }
+  .pill{
+    background:rgba(10,16,30,0.72);backdrop-filter:blur(10px);
+    border:1px solid rgba(255,255,255,0.16);
+    border-radius:999px;padding:7px 14px;
+    font-weight:800;font-size:13px;
+    box-shadow:0 8px 24px rgba(0,0,0,0.45);
+  }
+  #barWrap{
+    position:fixed;top:56px;left:16px;right:16px;height:8px;
+    border-radius:999px;background:rgba(255,255,255,0.12);
+    overflow:hidden;z-index:20;pointer-events:none;
+  }
+  #barFill{
+    height:100%;width:0%;
+    background:linear-gradient(90deg,#38bdf8,#22c55e,#facc15);
+    transition:width .18s ease-out;
+    box-shadow:0 0 12px rgba(56,189,248,0.8);
+  }
+  #controls{
+    position:fixed;bottom:14px;left:50%;transform:translateX(-50%);
+    display:flex;gap:8px;z-index:25;
+  }
+  .btn{
+    cursor:pointer;border:1px solid rgba(255,255,255,0.22);
+    background:rgba(15,23,42,0.82);backdrop-filter:blur(8px);
+    color:#fff;font-weight:800;font-size:12px;
+    padding:8px 14px;border-radius:12px;
+    box-shadow:0 6px 18px rgba(0,0,0,0.5);
+  }
+  .btn:active{transform:scale(0.95);}
+  .overlay{
+    position:fixed;inset:0;display:none;
+    align-items:center;justify-content:center;flex-direction:column;
+    gap:14px;padding:24px;text-align:center;
+    background:radial-gradient(circle at 50% 40%,rgba(15,23,42,0.88),rgba(2,6,23,0.96));
+    backdrop-filter:blur(10px);z-index:40;cursor:default;
+  }
+  .overlay.show{display:flex;}
+  .overlay h1{
+    margin:0;font-size:clamp(28px,5vw,42px);
+    background:linear-gradient(90deg,#38bdf8,#fde047,#fb7185);
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+    filter:drop-shadow(0 6px 18px rgba(0,0,0,0.6));
+  }
+  .overlay p{margin:0;max-width:460px;color:#cbd5e1;font-size:16px;line-height:1.7;}
+  .primaryBtn{
+    cursor:pointer;border:0;border-radius:16px;padding:13px 34px;
+    font-size:19px;font-weight:900;color:#052e16;
+    background:linear-gradient(180deg,#4ade80,#16a34a);
+    box-shadow:0 7px 0 #14532d,0 16px 32px rgba(0,0,0,0.6);
+  }
+  .primaryBtn:active{transform:translateY(4px);box-shadow:0 3px 0 #14532d;}
+</style>
+</head>
+<body>
+
+<canvas id="game"></canvas>
+
+<div id="hud">
+  <div class="pill" id="lvlHud">المستوى: 1 / 5</div>
+  <div class="pill" id="targetHud">الصيد: 0 / 10</div>
+  <div class="pill" id="scoreHud">النقاط: 0</div>
+  <div class="pill" id="comboHud">السلسلة: 0x</div>
+  <div class="pill" id="timeHud">الوقت: 35s</div>
+</div>
+<div id="barWrap"><div id="barFill"></div></div>
+
+<div id="controls">
+  <button class="btn" id="muteBtn" onclick="toggleMute()">الصوت: ON</button>
+  <button class="btn" onclick="restartLevel()">إعادة المستوى</button>
+</div>
+
+<div class="overlay show" id="startOverlay">
+  <h1>صائد الناموس 🦟⚡</h1>
+  <p>حرّك المضرب الكهربائي واضغط بالماوس أو اللمس لصعق الناموس قبل انتهاء الوقت. اصنع سلاسل صيد متتالية لمضاعفة نقاطك!</p>
+  <button class="primaryBtn" onclick="startGame()">ابدأ الصيد</button>
+</div>
+
+<div class="overlay" id="endOverlay">
+  <h1 id="endTitle">أحسنت!</h1>
+  <p id="endSub"></p>
+  <button class="primaryBtn" id="endBtn" onclick="handleEndAction()">المستوى التالي</button>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+let W = innerWidth, H = innerHeight, DPR = Math.min(devicePixelRatio || 1, 2);
+function resize() {
+  W = innerWidth; H = innerHeight;
+  canvas.width = W * DPR;
+  canvas.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+resize();
+addEventListener('resize', resize);
+
+const LEVELS = [
+  { target: 10, time: 35, maxAlive: 5, speed: 1.0, fastChance: 0.10, bossChance: 0.00 },
+  { target: 14, time: 38, maxAlive: 6, speed: 1.25, fastChance: 0.22, bossChance: 0.08 },
+  { target: 18, time: 40, maxAlive: 7, speed: 1.50, fastChance: 0.30, bossChance: 0.12 },
+  { target: 22, time: 42, maxAlive: 8, speed: 1.75, fastChance: 0.38, bossChance: 0.16 },
+  { target: 28, time: 45, maxAlive: 9, speed: 2.00, fastChance: 0.45, bossChance: 0.22 }
+];
+
+let state = 'menu'; // menu | play | win | lose
+let levelIdx = 0;
+let caught = 0;
+let score = 0;
+let combo = 0;
+let comboTimer = 0;
+let timeLeft = 35;
+let mosquitoes = [];
+let particles = [];
+let shockwaves = [];
+let floatTexts = [];
+let dust = [];
+let screenShake = 0;
+let flashAlpha = 0;
+let zapCooldown = 0;
+let pointer = { x: W / 2, y: H / 2, down: false, swing: 0 };
+
+// جزيئات غبار دافئة في الجو لزيادة الواقعية
+for (let i = 0; i < 48; i++) {
+  dust.push({
+    x: Math.random() * W,
+    y: Math.random() * H,
+    r: 0.8 + Math.random() * 2.2,
+    vx: (Math.random() - 0.5) * 14,
+    vy: -6 - Math.random() * 14,
+    a: 0.12 + Math.random() * 0.35
+  });
+}
+
+// نظام الصوت (Web Audio API)
+let audioCtx = null;
+let noiseBuffer = null;
+let buzzOsc = null;
+let buzzGain = null;
+let muted = false;
+
+function ensureAudio() {
+  if (muted) return null;
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  if (!noiseBuffer) {
+    const len = Math.floor(audioCtx.sampleRate * 0.4);
+    noiseBuffer = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    const d = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+  }
+  if (!buzzOsc) {
+    buzzOsc = audioCtx.createOscillator();
+    buzzGain = audioCtx.createGain();
+    buzzOsc.type = 'sawtooth';
+    buzzOsc.frequency.value = 340;
+    const f = audioCtx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.value = 480;
+    f.Q.value = 2.8;
+    buzzGain.gain.value = 0;
+    buzzOsc.connect(f); f.connect(buzzGain); buzzGain.connect(audioCtx.destination);
+    buzzOsc.start();
+  }
+  return audioCtx;
+}
+
+function playZapSound(isHit, isBoss) {
+  const ac = ensureAudio();
+  if (!ac) return;
+  const t = ac.currentTime;
+
+  if (isHit) {
+    // صوت صعق كهربائي قوي
+    const n = ac.createBufferSource();
+    n.buffer = noiseBuffer;
+    const f = ac.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.setValueAtTime(isBoss ? 1400 : 2200, t);
+    f.frequency.exponentialRampToValueAtTime(420, t + 0.14);
+    f.Q.value = 2.2;
+    const ng = ac.createGain();
+    ng.gain.setValueAtTime(isBoss ? 0.35 : 0.25, t);
+    ng.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+    n.connect(f); f.connect(ng); ng.connect(ac.destination);
+    n.start(t); n.stop(t + 0.16);
+
+    const o = ac.createOscillator();
+    const og = ac.createGain();
+    o.type = 'square';
+    o.frequency.setValueAtTime(isBoss ? 180 : 320, t);
+    o.frequency.exponentialRampToValueAtTime(55, t + 0.12);
+    og.gain.setValueAtTime(0.12, t);
+    og.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
+    o.connect(og); og.connect(ac.destination);
+    o.start(t); o.stop(t + 0.14);
+  } else {
+    // صوت تلويح المضرب في الهواء
+    const o = ac.createOscillator();
+    const g = ac.createGain();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(260, t);
+    o.frequency.exponentialRampToValueAtTime(110, t + 0.08);
+    g.gain.setValueAtTime(0.05, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+    o.connect(g); g.connect(ac.destination);
+    o.start(t); o.stop(t + 0.095);
+  }
+}
+
+function playLevelWinSound() {
+  const ac = ensureAudio();
+  if (!ac) return;
+  const notes = [523.25, 659.25, 783.99, 1046.5];
+  notes.forEach((freq, i) => {
+    const t = ac.currentTime + i * 0.09;
+    const o = ac.createOscillator();
+    const g = ac.createGain();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(freq, t);
+    g.gain.setValueAtTime(0.12, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+    o.connect(g); g.connect(ac.destination);
+    o.start(t); o.stop(t + 0.26);
+  });
+}
+
+function spawnMosquito() {
+  const cfg = LEVELS[levelIdx];
+  const r = Math.random();
+  const type = r < cfg.bossChance ? 'boss' : (r < cfg.bossChance + cfg.fastChance ? 'fast' : 'normal');
+  const side = Math.floor(Math.random() * 4);
+  let x = 0, y = 0;
+  if (side === 0) { x = Math.random() * W; y = -30; }
+  else if (side === 1) { x = W + 30; y = Math.random() * H; }
+  else if (side === 2) { x = Math.random() * W; y = H + 30; }
+  else { x = -30; y = Math.random() * H; }
+
+  const size = type === 'boss' ? 24 : (type === 'fast' ? 14 : 18);
+  const spdMult = type === 'fast' ? 1.55 : (type === 'boss' ? 0.85 : 1.0);
+  mosquitoes.push({
+    x, y,
+    vx: (Math.random() - 0.5) * 140 * cfg.speed * spdMult,
+    vy: (Math.random() - 0.5) * 140 * cfg.speed * spdMult,
+    tx: 80 + Math.random() * (W - 160),
+    ty: 100 + Math.random() * (H - 180),
+    changeTargetIn: 0.8 + Math.random() * 1.4,
+    size,
+    type,
+    hp: type === 'boss' ? 2 : 1,
+    wingPhase: Math.random() * Math.PI * 2,
+    speed: 170 * cfg.speed * spdMult,
+    hitFlash: 0
+  });
+}
+
+function addZapEffects(x, y, isBoss) {
+  shockwaves.push({ x, y, r: 10, maxR: isBoss ? 120 : 82, a: 0.95, color: isBoss ? '#facc15' : '#38bdf8' });
+  const count = isBoss ? 36 : 22;
+  for (let i = 0; i < count; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const spd = 70 + Math.random() * (isBoss ? 300 : 220);
+    particles.push({
+      x, y,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd,
+      r: 2 + Math.random() * 4.5,
+      color: i % 3 === 0 ? '#ffffff' : (i % 2 === 0 ? '#38bdf8' : (isBoss ? '#facc15' : '#fde047')),
+      life: 0.35 + Math.random() * 0.35,
+      maxLife: 0.7
+    });
+  }
+  screenShake = isBoss ? 11 : 6;
+  flashAlpha = isBoss ? 0.25 : 0.14;
+}
+
+function updateHud() {
+  const cfg = LEVELS[levelIdx];
+  document.getElementById('lvlHud').textContent = `المستوى: ${levelIdx + 1} / ${LEVELS.length}`;
+  document.getElementById('targetHud').textContent = `الصيد: ${caught} / ${cfg.target}`;
+  document.getElementById('scoreHud').textContent = `النقاط: ${score}`;
+  document.getElementById('comboHud').textContent = `السلسلة: ${combo}x`;
+  document.getElementById('timeHud').textContent = `الوقت: ${Math.ceil(timeLeft)}s`;
+  document.getElementById('barFill').style.width = `${Math.min(100, (caught / cfg.target) * 100)}%`;
+}
+
+function loadLevel(idx, resetScore = false) {
+  levelIdx = Math.max(0, Math.min(LEVELS.length - 1, idx));
+  if (resetScore) score = 0;
+  const cfg = LEVELS[levelIdx];
+  caught = 0;
+  combo = 0;
+  comboTimer = 0;
+  timeLeft = cfg.time;
+  mosquitoes = [];
+  particles = [];
+  shockwaves = [];
+  floatTexts = [];
+  for (let i = 0; i < Math.min(3, cfg.maxAlive); i++) spawnMosquito();
+  state = 'play';
+  document.getElementById('startOverlay').classList.remove('show');
+  document.getElementById('endOverlay').classList.remove('show');
+  updateHud();
+}
+
+window.startGame = () => { ensureAudio(); loadLevel(0, true); };
+window.restartLevel = () => { ensureAudio(); loadLevel(levelIdx, false); };
+window.handleEndAction = () => {
+  ensureAudio();
+  if (state === 'win') loadLevel((levelIdx + 1) % LEVELS.length, levelIdx === LEVELS.length - 1);
+  else loadLevel(levelIdx, false);
+};
+window.toggleMute = () => {
+  muted = !muted;
+  document.getElementById('muteBtn').textContent = muted ? 'الصوت: OFF' : 'الصوت: ON';
+  if (muted && buzzGain) buzzGain.gain.value = 0;
+};
+
+function handleStrike(x, y) {
+  if (state !== 'play' || zapCooldown > 0) return;
+  ensureAudio();
+  pointer.x = x; pointer.y = y; pointer.swing = 1;
+  zapCooldown = 0.09;
+
+  const hitRadius = 56;
+  let hitAny = false;
+  let hitBoss = false;
+
+  for (let i = mosquitoes.length - 1; i >= 0; i--) {
+    const m = mosquitoes[i];
+    const d = Math.hypot(m.x - x, m.y - y);
+    if (d <= hitRadius + m.size * 0.65) {
+      hitAny = true;
+      m.hp -= 1;
+      m.hitFlash = 0.18;
+      if (m.hp <= 0) {
+        if (m.type === 'boss') hitBoss = true;
+        combo++;
+        comboTimer = 2.0;
+        const pts = (m.type === 'boss' ? 300 : (m.type === 'fast' ? 180 : 100)) * Math.max(1, combo);
+        score += pts;
+        caught++;
+        addZapEffects(m.x, m.y, m.type === 'boss');
+        floatTexts.push({ x: m.x, y: m.y - 10, text: `+${pts}${combo > 1 ? ' ⚡' : ''}`, color: m.type === 'boss' ? '#facc15' : '#4ade80', life: 0.9 });
+        mosquitoes.splice(i, 1);
+      } else {
+        addZapEffects(m.x, m.y, false);
+        floatTexts.push({ x: m.x, y: m.y - 10, text: 'صدمة!', color: '#38bdf8', life: 0.6 });
+      }
+    }
+  }
+
+  playZapSound(hitAny, hitBoss);
+  updateHud();
+
+  if (caught >= LEVELS[levelIdx].target) {
+    state = 'win';
+    if (buzzGain) buzzGain.gain.value = 0;
+    playLevelWinSound();
+    const isLast = levelIdx === LEVELS.length - 1;
+    document.getElementById('endTitle').textContent = isLast ? 'أسطورة الصيد! 🏆' : `المستوى ${levelIdx + 1} مكتمل! ⚡`;
+    document.getElementById('endSub').textContent = `صيدت ${caught} ناموسة ووصلت لـ ${score} نقطة!`;
+    document.getElementById('endBtn').textContent = isLast ? 'العب من جديد' : 'المستوى التالي';
+    document.getElementById('endOverlay').classList.add('show');
+  }
+}
+
+addEventListener('pointermove', (e) => {
+  pointer.x = e.clientX;
+  pointer.y = e.clientY;
+});
+canvas.addEventListener('pointerdown', (e) => {
+  pointer.down = true;
+  handleStrike(e.clientX, e.clientY);
+});
+addEventListener('pointerup', () => { pointer.down = false; });
+
+function drawBackground() {
+  // جدار غرفة ليلية مع إضاءة أباجورة دافئة
+  const bg = ctx.createRadialGradient(W * 0.5, H * 0.25, 40, W * 0.5, H * 0.5, Math.max(W, H) * 0.85);
+  bg.addColorStop(0, '#1e293b');
+  bg.addColorStop(0.45, '#0f172a');
+  bg.addColorStop(1, '#04070f');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // توهج دافئ من الزاوية العلوية
+  const lamp = ctx.createRadialGradient(W * 0.82, H * 0.12, 10, W * 0.82, H * 0.12, Math.min(W, H) * 0.6);
+  lamp.addColorStop(0, 'rgba(253, 224, 71, 0.22)');
+  lamp.addColorStop(0.4, 'rgba(251, 146, 60, 0.08)');
+  lamp.addColorStop(1, 'rgba(251, 146, 60, 0)');
+  ctx.fillStyle = lamp;
+  ctx.fillRect(0, 0, W, H);
+
+  // غبار مضيء متطاير
+  for (const d of dust) {
+    ctx.fillStyle = `rgba(254, 240, 138, ${d.a})`;
+    ctx.beginPath();
+    ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawMosquito(m) {
+  ctx.save();
+  ctx.translate(m.x, m.y);
+  const angle = Math.atan2(m.vy, m.vx);
+  ctx.rotate(angle + Math.PI / 2);
+
+  const s = m.size;
+  const wingFlap = Math.sin(m.wingPhase) * 0.7;
+
+  // هالة خفيفة للتمييز البصري
+  const glowColor = m.type === 'boss' ? 'rgba(250,204,21,0.35)' : (m.type === 'fast' ? 'rgba(244,63,94,0.32)' : 'rgba(56,189,248,0.25)');
+  const g = ctx.createRadialGradient(0, 0, 2, 0, 0, s * 1.9);
+  g.addColorStop(0, glowColor);
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(0, 0, s * 1.9, 0, Math.PI * 2);
+  ctx.fill();
+
+  // الأجنحة الشفافة
+  ctx.fillStyle = m.hitFlash > 0 ? '#ffffff' : 'rgba(226, 232, 240, 0.58)';
+  ctx.save();
+  ctx.rotate(-0.55 + wingFlap * 0.65);
+  ctx.beginPath();
+  ctx.ellipse(-s * 0.65, -s * 0.1, s * 0.75, s * 0.24, -0.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.rotate(0.55 - wingFlap * 0.65);
+  ctx.beginPath();
+  ctx.ellipse(s * 0.65, -s * 0.1, s * 0.75, s * 0.24, 0.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // الأرجل الرفيعة
+  ctx.strokeStyle = 'rgba(203,213,225,0.65)';
+  ctx.lineWidth = 1.4;
+  for (let side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(side * s * 0.18, 0);
+    ctx.lineTo(side * s * 0.75, s * 0.45);
+    ctx.lineTo(side * s * 0.9, s * 0.85);
+    ctx.stroke();
+  }
+
+  // الجسم والبطن
+  ctx.fillStyle = m.hitFlash > 0 ? '#ffffff' : (m.type === 'boss' ? '#facc15' : (m.type === 'fast' ? '#fb7185' : '#cbd5e1'));
+  ctx.beginPath();
+  ctx.ellipse(0, s * 0.28, s * 0.24, s * 0.58, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // الرأس والخرطوم
+  ctx.fillStyle = '#0f172a';
+  ctx.beginPath();
+  ctx.arc(0, -s * 0.34, s * 0.24, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, -s * 0.52);
+  ctx.lineTo(0, -s * 1.05);
+  ctx.stroke();
+
+  // العيون المتوهجة
+  ctx.fillStyle = m.type === 'boss' ? '#ef4444' : '#38bdf8';
+  ctx.beginPath();
+  ctx.arc(-s * 0.1, -s * 0.38, s * 0.07, 0, Math.PI * 2);
+  ctx.arc(s * 0.1, -s * 0.38, s * 0.07, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawRacket() {
+  if (state !== 'play') return;
+  ctx.save();
+  ctx.translate(pointer.x, pointer.y);
+  const swingScale = 1 - pointer.swing * 0.16;
+  ctx.scale(swingScale, swingScale);
+  ctx.rotate(-0.32 + pointer.swing * 0.45);
+
+  const rx = 44, ry = 54;
+  // توهج كهربائي عند الضرب
+  if (pointer.swing > 0.05) {
+    ctx.strokeStyle = `rgba(56, 189, 248, ${pointer.swing * 0.85})`;
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // شبكة المضرب
+  ctx.strokeStyle = pointer.swing > 0.1 ? '#e0f2fe' : 'rgba(148, 163, 184, 0.55)';
+  ctx.lineWidth = 1.4;
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(0, 0, rx - 3, ry - 3, 0, 0, Math.PI * 2);
+  ctx.clip();
+  for (let gx = -rx; gx <= rx; gx += 12) {
+    ctx.beginPath(); ctx.moveTo(gx, -ry); ctx.lineTo(gx, ry); ctx.stroke();
+  }
+  for (let gy = -ry; gy <= ry; gy += 12) {
+    ctx.beginPath(); ctx.moveTo(-rx, gy); ctx.lineTo(rx, gy); ctx.stroke();
+  }
+  ctx.restore();
+
+  // الإطار
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // المقبض
+  ctx.fillStyle = '#0f172a';
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(-9, ry - 2, 18, 56, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+let lastT = performance.now();
+function loop(now) {
+  requestAnimationFrame(loop);
+  const dt = Math.min(0.035, (now - lastT) / 1000);
+  lastT = now;
+
+  // تحديث الغبار
+  for (const d of dust) {
+    d.x += d.vx * dt; d.y += d.vy * dt;
+    if (d.y < -10) { d.y = H + 10; d.x = Math.random() * W; }
+    if (d.x < -10) d.x = W + 10;
+    if (d.x > W + 10) d.x = -10;
+  }
+
+  if (pointer.swing > 0) pointer.swing = Math.max(0, pointer.swing - dt * 6.5);
+  if (zapCooldown > 0) zapCooldown -= dt;
+  if (screenShake > 0) screenShake = Math.max(0, screenShake - dt * 32);
+  if (flashAlpha > 0) flashAlpha = Math.max(0, flashAlpha - dt * 1.4);
+
+  if (state === 'play') {
+    const cfg = LEVELS[levelIdx];
+    timeLeft -= dt;
+    if (comboTimer > 0) {
+      comboTimer -= dt;
+      if (comboTimer <= 0) combo = 0;
+    }
+
+    if (mosquitoes.length < cfg.maxAlive && Math.random() < dt * 2.4) {
+      spawnMosquito();
+    }
+
+    // تحديث الناموس
+    for (const m of mosquitoes) {
+      m.wingPhase += dt * 52;
+      if (m.hitFlash > 0) m.hitFlash -= dt;
+      m.changeTargetIn -= dt;
+      if (m.changeTargetIn <= 0) {
+        m.tx = 60 + Math.random() * (W - 120);
+        m.ty = 95 + Math.random() * (H - 170);
+        m.changeTargetIn = 0.65 + Math.random() * 1.3;
+      }
+      const dx = m.tx - m.x, dy = m.ty - m.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      m.vx += (dx / dist) * m.speed * 3.1 * dt + (Math.random() - 0.5) * 420 * dt;
+      m.vy += (dy / dist) * m.speed * 3.1 * dt + (Math.random() - 0.5) * 420 * dt;
+      const spd = Math.hypot(m.vx, m.vy);
+      if (spd > m.speed) {
+        m.vx = (m.vx / spd) * m.speed;
+        m.vy = (m.vy / spd) * m.speed;
+      }
+      m.x += m.vx * dt;
+      m.y += m.vy * dt;
+    }
+
+    // تحديث صوت الطنين حسب عدد الناموس
+    if (!muted && buzzGain && buzzOsc && audioCtx) {
+      const targetVol = Math.min(0.032, mosquitoes.length * 0.0045);
+      buzzGain.gain.setTargetAtTime(targetVol, audioCtx.currentTime, 0.08);
+      buzzOsc.frequency.setTargetAtTime(320 + Math.sin(now * 0.009) * 35 + mosquitoes.length * 6, audioCtx.currentTime, 0.06);
+    }
+
+    updateHud();
+
+    if (timeLeft <= 0) {
+      state = 'lose';
+      if (buzzGain) buzzGain.gain.value = 0;
+      document.getElementById('endTitle').textContent = 'انتهى الوقت! 🦟';
+      document.getElementById('endSub').textContent = `صيدت ${caught} من أصل ${cfg.target} — النقاط: ${score}`;
+      document.getElementById('endBtn').textContent = 'حاول مرة أخرى';
+      document.getElementById('endOverlay').classList.add('show');
+    }
+  }
+
+  // الرسم مع اهتزاز خفيف عند الصعق
+  ctx.save();
+  if (screenShake > 0.2) {
+    ctx.translate((Math.random() - 0.5) * screenShake, (Math.random() - 0.5) * screenShake);
+  }
+
+  drawBackground();
+
+  // موجات الصعق
+  for (let i = shockwaves.length - 1; i >= 0; i--) {
+    const sw = shockwaves[i];
+    sw.r += dt * 360;
+    sw.a -= dt * 2.8;
+    if (sw.a <= 0) { shockwaves.splice(i, 1); continue; }
+    ctx.strokeStyle = sw.color;
+    ctx.globalAlpha = Math.max(0, sw.a);
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(sw.x, sw.y, sw.r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  for (const m of mosquitoes) drawMosquito(m);
+
+  // الجزيئات الكهربائية
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    p.vx *= 0.94; p.vy *= 0.94;
+    p.life -= dt;
+    if (p.life <= 0) { particles.splice(i, 1); continue; }
+    ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // نصوص النقاط العائمة
+  for (let i = floatTexts.length - 1; i >= 0; i--) {
+    const ft = floatTexts[i];
+    ft.y -= dt * 52;
+    ft.life -= dt;
+    if (ft.life <= 0) { floatTexts.splice(i, 1); continue; }
+    ctx.globalAlpha = Math.min(1, ft.life * 1.6);
+    ctx.font = '900 20px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = ft.color;
+    ctx.fillText(ft.text, ft.x, ft.y);
+  }
+  ctx.globalAlpha = 1;
+
+  drawRacket();
+
+  if (flashAlpha > 0.01) {
+    ctx.fillStyle = `rgba(186, 230, 253, ${flashAlpha})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  ctx.restore();
+}
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
